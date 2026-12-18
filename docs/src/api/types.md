@@ -84,6 +84,9 @@ compute_chain_statistics
 is_entry
 is_exit
 is_internal
+origin
+termination
+moves
 n_chains
 n_moves
 ```

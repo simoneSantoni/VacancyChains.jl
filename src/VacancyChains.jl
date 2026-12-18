@@ -9,7 +9,7 @@ The public surface follows the pattern set by `REM.jl`: domain types
 (`Move`, `MoveSequence`, `Chain`, `ChainSet`, `PositionAttribute`),
 verb-named entry points (`load_moves`, `build_chains`, `fit_*`,
 `plot_*`), and a per-feature file layout (`moves.jl`, `chain.jl`,
-`eda.jl`, `estimation.jl`, `visualization.jl`).
+`eda.jl`, `estimation.jl`, `regression.jl`, `visualization.jl`).
 """
 module VacancyChains
 
@@ -23,6 +23,9 @@ using Random
 using SparseArrays
 using Statistics
 using StatsBase
+
+# Extended with methods for our result types (and re-exported below)
+import StatsBase: coef, stderror, coeftable
 
 # Core types
 export Move, MoveSequence, Chain, ChainSet, PositionAttribute
@@ -41,7 +44,7 @@ export mobility_table, stratum_flows, termination_summary
 export residence_times, compute_chain_statistics
 
 # Estimation
-export MarkovResult
+export MarkovResult, OpportunityResult, ChainLengthResult, MobilityResult
 export fit_markov, fit_chain_length, fit_opportunity, fit_mobility
 export coef, stderror, coeftable
 
@@ -56,6 +59,7 @@ include("moves.jl")
 include("chain.jl")
 include("eda.jl")
 include("estimation.jl")
+include("regression.jl")
 include("visualization.jl")
 
 end # module

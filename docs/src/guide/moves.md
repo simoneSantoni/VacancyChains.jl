@@ -23,7 +23,24 @@ seq.n_positions  # 4
 ```
 
 Mobility records can also be loaded from a `DataFrame` or CSV file with
-[`load_moves`](@ref). Use `actor_names=true` to map string actor names to
+[`load_moves`](@ref). A `missing` origin marks an entry, and a `missing`
+destination marks an exit:
+
+```julia
+using DataFrames
+
+df = DataFrame(
+    actor = [1, 2, 3],
+    from  = ["A", "B", missing],
+    to    = [missing, "A", "B"],
+    time  = [1.0, 2.0, 3.0],
+)
+seq = load_moves(df)
+
+seq = load_moves("moves.csv")  # same column names, read from a CSV file
+```
+
+Use `actor_names=true` to map string actor names to
 integer IDs in order of first appearance.
 
 API reference: [Types](../api/types.md).

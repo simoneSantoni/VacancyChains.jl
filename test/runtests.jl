@@ -2,6 +2,9 @@ using VacancyChains
 using Test
 using DataFrames
 using Dates
+using Distributions
+using Random
+using StatsBase
 
 @testset "VacancyChains.jl" begin
 
@@ -209,6 +212,14 @@ using Dates
             @test s ≈ 0.0 || s ≈ 1.0
         end
 
+        # Accessors extend the StatsBase functions, so loading both packages
+        # leaves no ambiguous names
+        @test VacancyChains.coef === StatsBase.coef
+        @test VacancyChains.stderror === StatsBase.stderror
+        @test VacancyChains.coeftable === StatsBase.coeftable
+        @test coef(result) == result.transition_matrix
+        @test stderror(result) == result.std_errors
+
         # coeftable round-trip
         ct = coeftable(result)
         @test "from_stratum" in names(ct)
@@ -216,34 +227,174 @@ using Dates
         @test sum(ct.count) == n_moves(cs)
     end
 
-    @testset "Estimation stubs raise" begin
-        ms = MoveSequence([Move(actor=1, from="A", to="B", time=1.0)])
-        cs = build_chains(ms)  # may be empty, that's fine for the stub check
-        X = zeros(0, 0)
-        @test_throws ErrorException fit_chain_length(cs, X)
-        @test_throws ErrorException fit_opportunity(cs, X)
-        @test_throws ErrorException fit_mobility(cs, X)
+    # A chain of `len` moves down a ladder, ending in an external hire
+    ladder(id, len) = Chain(id,
+        [Move(actor=k, from=(k == len ? nothing : "p$k"), to="p$(k - 1)", time=Float64(k))
+         for k in 1:len], "p0", :external_hire)
+
+    @testset "Estimation: fit_chain_length" begin
+        # Two groups: the MLE of each group mean is the sample mean
+        lengths = [1, 2, 2, 3, 7, 1, 1, 1, 2, 2]
+        cs = ChainSet([ladder(i, l) for (i, l) in enumerate(lengths)])
+        g = [i <= 5 for i in 1:10]
+        X = [ones(10) g]
+        for family in (:nbinom, :poisson)
+            r = fit_chain_length(cs, X; family, names=["intercept", "group"])
+            @test r.converged
+            @test r.fitted[1] ≈ 3.0 atol=1e-5
+            @test r.fitted[10] ≈ 1.4 atol=1e-5
+            @test coef(r) ≈ [log(0.4), log(2.0) - log(0.4)] atol=1e-5
+            @test coeftable(r).covariate == ["intercept", "group"]
+            @test all(stderror(r) .> 0)
+        end
+        pois = fit_chain_length(cs, X; family=:poisson)
+        @test stderror(pois)[1] ≈ sqrt(1 / 2) atol=1e-5   # 1 / √(total extra moves)
+
+        # Recovers known parameters, including the dispersion
+        rng = MersenneTwister(1)
+        x = randn(rng, 3000)
+        sim = [1 + rand(rng, NegativeBinomial(1.5, 1.5 / (1.5 + exp(0.4 + 0.5xi)))) for xi in x]
+        r = fit_chain_length(ChainSet([ladder(i, l) for (i, l) in enumerate(sim)]), [ones(3000) x])
+        @test coef(r) ≈ [0.4, 0.5] atol=0.1
+        @test r.dispersion ≈ 1.5 atol=0.25
+
+        # No overdispersion: the Negative Binomial reduces to the Poisson
+        even = ChainSet([ladder(i, 1 + i % 2) for i in 1:10])
+        @test fit_chain_length(even, ones(10, 1)).dispersion == Inf
+
+        # A group with only length-1 chains has no finite estimate
+        sep = ChainSet([ladder(i, i <= 5 ? 1 : 1 + i % 3) for i in 1:10])
+        r = @test_logs (:warn, r"infinite") fit_chain_length(sep, X)
+        @test !r.converged
+        @test all(isnan, stderror(r))
+
+        @test_throws ArgumentError fit_chain_length(cs, X; family=:gamma)
+        @test_throws DimensionMismatch fit_chain_length(cs, ones(3, 1))
+        @test_throws ArgumentError fit_chain_length(cs, [ones(10) 2 .* ones(10)])
+        @test_throws ArgumentError fit_chain_length(ChainSet([ladder(1, 1)]), ones(1, 1))
     end
 
-    @testset "Visualization stubs raise" begin
-        ms = MoveSequence([
-            Move(actor=1, from="A",         time=1.0),
-            Move(actor=2, from="B", to="A", time=2.0),
-            Move(actor=3,            to="B", time=3.0),
-        ])
-        cs = build_chains(ms)
-        attr = PositionAttribute(:level, Dict("A" => "senior"), "junior")
+    @testset "Estimation: fit_mobility" begin
+        rng = MersenneTwister(2)
+        α = Dict("A" => [0.0, 0.5, -0.5], "B" => [0.0, -0.3, 0.2])
+        β = [0.0, 0.8, -0.6]
+        dests = ["A", "B", "C"]
+        x = randn(rng, 4000)
+        cs = ChainSet(map(1:4000) do i
+            s = rand(rng, ["A", "B"])
+            w = exp.(α[s] .+ β .* x[i])
+            t = dests[rand(rng, Categorical(w ./ sum(w)))]
+            Chain(i, [Move(actor=i, from=s, to=t, time=1.0)], t, :abolished)
+        end)
+        r = fit_mobility(cs, reshape(x, :, 1); reference="A", names=["tenure"])
+        @test r.converged
+        @test coef(r) ≈ [0.8, -0.6] atol=0.15
+        @test coeftable(r).destination == ["B", "C"]
+        @test all(sum(r.probabilities, dims=2) .≈ 1)
 
-        @test_throws ErrorException plot_chain_tree(cs[1])
+        # Without covariates it is the Markov model
+        null = fit_mobility(cs, zeros(4000, 0))
+        markov = fit_markov(cs)
+        @test null.log_likelihood ≈ markov.log_likelihood
+        row = findfirst(==("A"), [only(moves(c)).from for c in cs])
+        @test null.probabilities[row, :] ≈ markov.transition_matrix[1, :]
+        @test r.log_likelihood > null.log_likelihood
+
+        # Fits do not depend on the choice of reference
+        @test fit_mobility(cs, reshape(x, :, 1); reference="C").log_likelihood ≈ r.log_likelihood
+
+        @test_throws ArgumentError fit_mobility(cs, ones(4000, 1))   # constant column
+        @test_throws ArgumentError fit_mobility(cs, zeros(4000, 0); reference="Z")
+        @test_throws ArgumentError fit_mobility(cs, zeros(4000, 0); model=:probit)
+        @test_throws DimensionMismatch fit_mobility(cs, ones(3, 1))
+    end
+
+    @testset "Estimation: fit_opportunity" begin
+        # Chain 1: A filled from B, B filled externally.
+        # Chain 2: A filled from B, B never filled.
+        cs = build_chains(MoveSequence([
+            Move(actor=1, from="A1",          time=1.0),
+            Move(actor=2, from="B1", to="A1", time=2.0),
+            Move(actor=3,            to="B1", time=3.0),
+            Move(actor=4, from="A2",          time=4.0),
+            Move(actor=5, from="B2", to="A2", time=5.0),
+        ]))
+        grade = PositionAttribute(:grade,
+            Dict("A1" => "A", "A2" => "A", "B1" => "B", "B2" => "B"), "unknown")
+        X = [4 10; 6 10]
+        r = fit_opportunity(cs, X; by=grade)
+        @test r.strata == ["A", "B"]
+        @test r.openings == [2, 0]
+        @test r.demand_rates ≈ [2 / 10, 0.0]
+        @test r.demand_std_errors[1] ≈ sqrt(2) / 10
+        @test r.fill_probabilities ≈ [0 1 0 0; 0 0 0.5 0.5]
+        @test r.multipliers ≈ [1.5, 0.5]
+        @test r.expected_vacancies ≈ [0.8 0.8; 1.2 1.2]
+        # Expected vacancies and moves add up to the observed ones
+        @test vec(sum(r.expected_vacancies, dims=1)) ≈ vec(sum(r.fill_counts, dims=2))
+        @test sum(r.multipliers .* r.openings) ≈ n_moves(cs)
+        @test length(coef(r)) == length(stderror(r)) == nrow(coeftable(r)) == 10
+
+        # Strata can be reordered and can include ones without moves
+        r2 = fit_opportunity(cs, [1 10 4; 1 10 6]; by=grade, strata=["C", "B", "A"])
+        @test r2.demand_rates ≈ [0.0, 0.0, 0.2]
+
+        @test_throws DimensionMismatch fit_opportunity(cs, ones(2, 3); by=grade)
+        @test_throws ArgumentError fit_opportunity(cs, [0 1; 0 1]; by=grade)
+        @test_throws ArgumentError fit_opportunity(cs, X; by=grade, strata=["A", "C"])
+    end
+
+    @testset "Visualization" begin
+        cs = ChainSet([ladder(i, l) for (i, l) in enumerate([1, 2, 2, 3, 7, 1, 1, 1, 2, 2])])
+        attr = PositionAttribute(:level, Dict("p0" => "senior"), "junior")
+        markov = fit_markov(cs; by=attr)
+        len = fit_chain_length(cs, ones(10, 1))
+        opp = fit_opportunity(cs, [10 10]; by=attr)
+
+        # Without Plots, the error says what to load
         @test_throws ErrorException plot_length_distribution(cs)
-        @test_throws ErrorException plot_mobility(cs)
-        @test_throws ErrorException plot_stratum_flows(cs, attr)
-        @test_throws ErrorException plot_termination(cs)
-        @test_throws ErrorException plot_coefficients(nothing)
-        @test_throws ErrorException plot_fitted_lengths(nothing)
-        @test_throws ErrorException plot_residuals(nothing)
+        @test occursin("using Plots", try plot_chain_tree(cs[1]); "" catch e; e.msg end)
 
-        result = fit_markov(cs)
-        @test_throws ErrorException plot_transition_matrix(result)
+        ENV["GKSwstype"] = "100"
+        @eval using Plots
+        abolished = Chain(1, [Move(actor=1, from="B", to="A", time=1.0)], "A", :abolished)
+        mob = fit_mobility(ChainSet([
+            Chain(i, [Move(actor=i, from="S", to=(i % 3 == 0 ? "A" : "B"), time=1.0)], "A", :abolished)
+            for i in 1:12]), reshape(Float64.(1:12), :, 1))
+        calls = [
+            () -> plot_chain_tree(cs[5]),
+            () -> plot_chain_tree(abolished),
+            () -> plot_length_distribution(cs),
+            () -> plot_mobility(cs),
+            () -> plot_mobility(cs; by=attr),
+            () -> plot_mobility(cs; by=attr, layout=:matrix),
+            () -> plot_stratum_flows(cs, attr),
+            () -> plot_termination(cs),
+            () -> plot_coefficients(markov),
+            () -> plot_coefficients(len),
+            () -> plot_coefficients(opp),
+            () -> plot_coefficients(mob),
+            () -> plot_transition_matrix(markov),
+            () -> plot_fitted_lengths(len),
+            () -> plot_residuals(len),
+            () -> plot_residuals(markov),
+        ]
+        for call in calls
+            p = Base.invokelatest(call)
+            @test p isa Plots.Plot
+            file = tempname() * ".png"
+            Base.invokelatest(Plots.savefig, p, file)   # renders, not just builds
+            @test filesize(file) > 0
+        end
+
+        # Caller keywords override the defaults
+        p = Base.invokelatest(plot_length_distribution, cs; title="Custom")
+        @test p[1][:title] == "Custom"
+
+        @test_throws ArgumentError plot_mobility(cs; layout=:chord)
+        @test_throws ArgumentError plot_coefficients(nothing)
+        @test_throws ArgumentError plot_fitted_lengths(markov)
+        @test_throws ArgumentError plot_residuals(nothing)
+        @test_throws ArgumentError plot_length_distribution(ChainSet(Chain{Float64}[]))
     end
 end

@@ -186,8 +186,26 @@ Base.iterate(c::Chain, state=1) = state > length(c.moves) ? nothing : (c.moves[s
 Base.getindex(c::Chain, i) = c.moves[i]
 Base.lastindex(c::Chain) = length(c.moves)
 
+"""
+    origin(c::Chain) -> Union{String, Nothing}
+
+Position whose initial vacancy started the chain.
+"""
 origin(c::Chain) = c.origin
+
+"""
+    termination(c::Chain) -> Symbol
+
+How the chain ended: one of [`TERMINATION_KINDS`](@ref).
+"""
 termination(c::Chain) = c.termination
+
+"""
+    moves(c::Chain) -> Vector{Move}
+
+Moves of the chain in time order. The exit move that seeds a chain is not
+part of it. The returned vector is the chain's own storage, not a copy.
+"""
 moves(c::Chain) = c.moves
 
 function Base.show(io::IO, c::Chain)

@@ -1,0 +1,407 @@
+% JSS article style. Suppress the journal's publication metadata in the draft.
+\documentclass[article,nojss]{jss}
+\usepackage{booktabs}
+\usepackage{xurl}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{csvsimple}
+\newcount\epoch
+\newcount\jdopen
+\newcount\jdfill
+\newcount\jdtick
+\usetikzlibrary{calendar}
+\title{Reconstructing Vacancy Chains from Mobility Records with \pkg{VacancyChains.jl}}
+\Plaintitle{Reconstructing Vacancy Chains from Mobility Records with VacancyChains.jl}
+\Shorttitle{Reconstructing Vacancy Chains with \pkg{VacancyChains.jl}}
+\author{Simone Santoni\\Bayes Business School}
+\Plainauthor{Simone Santoni}
+\Address{Simone Santoni\\Bayes Business School\\City St George's, University of London\\London, United Kingdom\\
+  \email{Simone.Santoni.1@citystgeorges.ac.uk}}
+\Abstract{
+A resignation or a newly available resource can set several actors in motion. \pkg{VacancyChains.jl} links the position one actor leaves to the next observed fill, preserving the moves behind each reconstructed vacancy chain. We describe the matching algorithm, its treatment of entries and unmatched openings, and a first-order model of movers' destinations. Three empirical applications examine how observation design changes what can be learned. Adding a congressional seat to a US executive succession history reveals a second fill and separates vacancy waiting time from an incumbent's tenure. Across 27 baseball off-seasons, 217 changes of incumbent form 197 replacement paths among 30 managerial posts. In hermit crabs, direct observation identifies the order of shell exchange, whereas paired occupancies for 195 marked individuals identify net changes. The examples show how to audit a proposed link, choose a denominator, and distinguish properties of a reconstructed path from properties of a pooled mobility table.}
+\Keywords{vacancy chains, occupational mobility, event histories, Markov models, \proglang{Julia}}
+\Plainkeywords{vacancy chains, occupational mobility, event histories, Markov models, Julia}
+
+\begin{document}
+\raggedbottom
+\section{Following an opening through an organization}
+
+When a department head retires, a supervisor may take the head's job and a technician may take the supervisor's job. The three personnel files tell separate career histories. For the organization, they document a single opening moving through three posts. Conversely, observing three job changes at the same time reveals little about how many openings initiated them. Answering that question requires identifying the post each person left and the post the next person filled.
+
+\citet{white} developed vacancy-chain analysis to study how a system of positions distributes opportunities among incumbents and entrants. The same logic applies to housing units and to reusable resources such as hermit-crab shells \citep{chase}. In each application, an analyst needs to specify what counts as a position, who can occupy it, and which moves cross the boundary of the observed system. For example, a hire from a different branch of the same firm counts as entry when a study follows just one branch.
+
+\pkg{VacancyChains.jl} \citep{vacancy} takes dated person--position records as input. It connects those records to inferred chains, descriptive summaries, and a first-order model of movers' destinations. The analyst can inspect the moves behind a long chain or a surprising termination, as well as the counts behind an estimated probability. We use version 0.1.0 of the package in \proglang{Julia} \citep{julia}. Section~\ref{sec:installation} gives installation and replication instructions.
+
+\subsection{Related software and the choice of observation unit}
+
+In \proglang{R}, \pkg{TraMineR} compares categorical state sequences and measures dissimilarities between trajectories \citep{traminer}. If the question concerns similarities between workers' careers, indexing states by person preserves the history of interest. For a replacement chain, the actor usually changes at each link, and the post connects one actor's file to another's.
+The \pkg{markovchain} package fits transition matrices from state sequences and supports simulation and structural analysis \citep{markovchain}. Those operations require the analyst to supply states and transitions with a consistent direction.
+The \pkg{manynet} function \code{play_mobility()} simulates how occupants choose vacant places on a network under specified movement rules \citep{manynet}. It addresses how preferences could generate a mobility history. Here the history is observed, and the unknown is which opening each move filled. This lets a researcher reconstruct a sequence without specifying how people ranked alternative jobs. It also limits inference about why a particular person moved.
+
+\section{From move records to chains}
+
+A move has an actor, an origin post, a destination post, and a time. An optional move-type label can retain the register's own event categories. The endpoints determine how matching proceeds. An exit has only an origin and opens a vacancy. A transfer has both endpoints and carries a vacancy from the destination back to the origin. An entry has only a destination and fills an opening. The constructor rejects a move with both endpoints absent.
+
+\code{load_moves} accepts a CSV file or a \code{DataFrame} \citep{dataframes}. It converts missing endpoints into boundary crossings, so an unresolved post in an administrative file needs to be distinguished from a known entry or exit before loading. The \code{actor_names = true} option assigns consecutive integer identifiers to named actors in order of first appearance. The resulting \code{MoveSequence} sorts records by time. Position identifiers must distinguish simultaneously occupied posts, including posts at the same grade. For example, junior analyst is a suitable grade label, but two junior analysts need separate post identifiers for reconstruction.
+
+\subsection{Matching vacancies and fills}
+
+Let $i$ index a move in the ordered register. If move $i$ vacates post $p$, its successor is the first unclaimed record $j>i$ whose destination is $p$. The implementation indexes candidate fills by destination, scans predecessors in register order, and marks each chosen fill as claimed. Each record thus has at most one predecessor and one successor. Since indices strictly increase along links, following successors always terminates. The rule uses record order to resolve tied timestamps. A source that documents an order within a day can justify a match even when the recorded dates coincide. With unresolved ties, alternative plausible orders can be analyzed separately.
+
+The package first walks the successors of exits. A seeded chain starts at the first fill, and the chain's origin is the post the exiting actor left. An exit with no subsequent fill produces no chain. The package then starts a chain at each unclaimed non-exit record. Such a record identifies a filled post whose initiating event could not be linked. Possible explanations include a newly created post and an opening that predates the observation period. The register alone need not distinguish them.
+
+For this strict rule, every non-exit record appears once in the returned \code{ChainSet}. A final entry receives the label \code{:external_hire}. A final internal move leaves an unmatched opening and receives the label \code{:abolished}. Administrative abolition, a delayed replacement, and an omitted record can all produce that label. Both the matching rule and this interpretation matter for comparing organizations with different reporting intervals.
+
+The destination index keeps unrelated posts out of each search. Candidate lists are scanned from the start for each predecessor, so repeated turnover in a single post can require a quadratic number of comparisons in the number of records. The index, successor links, and claim flags take linear storage. Retaining individual \code{Move} objects in each \code{Chain} allows analysts to recover membership as well as a scalar length.
+
+\section{Reading a personnel register}
+
+Table~\ref{tab:ledger} shows a constructed register. Each person makes one move. Day also identifies the actor in the replication script. Post identifiers start with J, M, and S for junior, middle, and senior. Suppose we want to know how far the first senior opening reached. The next event after the senior exit is a second exit. Matching on the vacated post allows the two replacement chains to proceed concurrently.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{rlll}
+\toprule
+Day & Person leaves & Person takes & Role in reconstruction\\
+\midrule
+1 & S1 & Outside & Opens S1\\
+2 & M2 & Outside & Opens M2\\
+3 & M1 & S1 & Fills S1 and opens M1\\
+4 & J2 & M2 & Fills M2 and opens J2\\
+5 & J1 & M1 & Fills M1 and opens J1\\
+6 & Outside & J1 & Closes the S1 chain\\
+7 & J3 & J2 & Leaves J3 without an observed fill\\
+8 & S2 & Outside & Opens S2 without an observed fill\\
+9 & Outside & M3 & Fills M3 with no observed predecessor\\
+\bottomrule
+\end{tabular}
+\caption{A constructed personnel register. Outside indicates a known boundary crossing. The last column interprets the event given the full nine-day window.}
+\label{tab:ledger}
+\end{table}
+
+With the data in the \code{ledger} frame, the following calls recover the chain membership and its summary.
+\begin{Code}
+using DataFrames, VacancyChains
+seq = load_moves(ledger)
+chains = build_chains(seq; rule = :strict)
+days = [[Int(m.time) for m in chain] for chain in chains]
+summary_table = compute_chain_statistics(chains)
+\end{Code}
+The S1 chain contains fills on days 3, 5, and 6. The M2 chain contains days 4 and 7. The unseeded M3 chain contains just day 9. The S2 exit remains visible in the original sequence. It contributes neither a move nor a zero-length chain to these summaries. Six retained moves across three represented chains give \code{chain_multiplier(chains)} equal to 2. A second question is how many fills followed each \emph{observed exit}. For this ledger, the S1, M2, and S2 exits led to three, two, and zero fills. Keeping the unfilled S2 seed in the denominator and excluding M3's unseeded hire gives five fills per three exits. The two averages answer different questions even though they use the same register.
+
+If the register ends on day 5, the two observed chains have lengths 2 and 1, both coded \code{:abolished}. Following those same openings for longer reveals an external hire at the end of one chain and another transfer in the other. The mean rises from 1.5 to 2 across the two windows. Both the growth of existing chains and the addition of the M3 chain enter this comparison.
+
+\subsection{Estimating where movers go}
+
+For each retained move, let $s$ be the grade of the post the person left and $t$ the grade of the post the person took. The synthetic label \code{<external>} denotes the outside. A \code{PositionAttribute} maps post identifiers to grades after chains have been reconstructed. Its default can flag unmapped posts as unknown while preserving the outside category. Omitting the attribute yields post-to-post counts. For a descriptive analysis, \code{mobility_table(chains; by = grade)} returns a wide table and \code{stratum_flows(chains, grade)} returns one row per observed grade pair. The following calls use the eight-post \code{grade} mapping supplied in the replication script.
+\begin{Code}
+result = fit_markov(chains; by = grade)
+counts = result.transition_counts
+probabilities = coef(result)
+estimates = coeftable(result)
+\end{Code}
+Let $C_{st}$ count moves from $s$ to $t$ and $N_s=\sum_t C_{st}$. Under a row-multinomial working model, destinations are independent draws with common probabilities within each origin row. Conditional on the origin totals, the log-likelihood up to a constant is $\sum_{s,t:C_{st}>0} C_{st}\log p_{st}$. Maximizing it subject to the row-sum constraint gives Equation~\ref{eq:rows} for each $N_s>0$, together with the package's plug-in multinomial standard error.
+\begin{equation}
+ \widehat p_{st} = \frac{C_{st}}{N_s}, \qquad
+ \widehat{\mathrm{SE}}(\widehat p_{st}) =
+ \sqrt{\frac{\widehat p_{st}(1-\widehat p_{st})}{N_s}} .
+ \label{eq:rows}
+\end{equation}
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lrrrrr}
+\toprule
+ & \multicolumn{4}{c}{Destination of mover} & \\
+\cmidrule(lr){2-5}
+Origin of mover & Outside & Junior & Middle & Senior & Row total\\
+\midrule
+Outside & 0 & 1 & 1 & 0 & 2\\
+Junior  & 0 & 1 & 2 & 0 & 3\\
+Middle  & 0 & 0 & 0 & 1 & 1\\
+Senior  & 0 & 0 & 0 & 0 & 0\\
+\bottomrule
+\end{tabular}
+\caption{Retained person-move counts by grade. Outside is printed as \texttt{<external>} in the model output. Rows and columns follow the same order as the fitted matrix.}
+\label{tab:counts}
+\end{table}
+
+In Table~\ref{tab:counts}, two of the three movers leaving junior posts took middle posts. The estimated conditional probability is $2/3$, with standard error $\sqrt{2/27}=0.2722$. For the full table the maximized log-likelihood is $-3.2958$. The senior row illustrates why it is important to retain counts alongside estimates. The senior exits opened vacancies, and both exits are excluded from the count of fills. With zero retained departures from senior posts the software stores zeros for that row's probabilities and standard errors. Its destination distribution is unidentified. Likewise the estimated probability of one for a middle-to-senior move rests on a single departure.
+
+The two junior-to-middle transfers carried vacancies \emph{from middle posts to junior posts}. An analysis of where an opening travels would condition on the grade of the post filled, reverse the directions of the counts, and specify how entry and unmatched vacancies terminate a chain. Transposing an already normalized probability matrix preserves the original denominators. An analysis of a worker's promotion prospects would also need the workers at risk, including those who stayed. The fitted row here describes destinations among movers. Its model-based errors condition on the origin totals and assume the grades and boundaries are correctly coded. They do not account for dependence among actors or chains in the same organization. With so few departures in these rows, the asymptotic errors serve mainly to illustrate the calculation.
+
+\subsection{Auditing the unit of linkage}
+
+A grade table can agree with the source register while assigning a hire to the wrong opening. To see the loss of information, replace every post identifier in Table~\ref{tab:ledger} with its grade \emph{before} running the matcher. The middle-grade employee on day 3 still fills the senior opening, and the junior employee on day 5 still fills the resulting middle opening. But both the day 4 and day 5 moves now leave an undifferentiated junior post. The earlier vacancy claims the day 6 hire. The senior-origin chain therefore receives the day 7 transfer and ends with an unmatched vacancy. With post identifiers retained, the day 6 hire closes that senior-origin chain, and the day 7 transfer belongs to the M2 chain.
+
+All three chain lengths and every cell of Table~\ref{tab:counts} survive this exchange. To audit a reconstruction, compare the \code{origin}, the ordered \code{moves}, and the \code{termination} against source records. To audit aggregation, compare the observed grade pairs from \code{stratum_flows} with the positive-count rows of \code{coeftable}. The wide \code{mobility_table} has a column for each observed destination. The fitted matrix also includes strata observed only as origins, so matching row and column \emph{labels} matters when joining these outputs.
+\begin{Code}
+flows = sort(stratum_flows(chains, grade), [:from_stratum, :to_stratum])
+observed = filter(row -> row.count > 0, coeftable(result))
+select(observed, :from_stratum, :to_stratum, :count) == flows
+\end{Code}
+
+\section{Tracing vacancies across elected offices}
+
+Can the observation window alone make an office appear abolished? Changes in the US presidency and vice presidency in 1973--1974 supply a check because historical records identify the officeholders, dates, and order of succession. Table~\ref{tab:offices} transcribes the relevant changes from the Senate's officeholder history and the Ford Presidential Library's account \citep{senate,ford}. The system consists of the presidency (P) and vice presidency (VP). Ford's move from the House of Representatives therefore counts as an external entry in December 1973. The congressional record lets us repeat the reconstruction with that seat inside the boundary.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{llll}
+\toprule
+Date & Officeholder & From & To\\
+\midrule
+1973-10-10 & Spiro Agnew        & VP      & Outside\\
+1973-12-06 & Gerald Ford        & Outside & VP\\
+1974-08-09 & Richard Nixon      & P       & Outside\\
+1974-08-09 & Gerald Ford        & VP      & P\\
+1974-12-19 & Nelson Rockefeller & Outside & VP\\
+\bottomrule
+\end{tabular}
+\caption{Moves across and within a two-office system. The August records retain the documented order of resignation and succession within the same calendar day.}
+\label{tab:offices}
+\end{table}
+
+The input uses calendar dates, avoiding an invented clock time for the August handover. The function \code{residence_times} uses consecutive records of the same actor when the destination of the first equals the origin of the next.
+\begin{samepage}
+\begin{Code}
+using Dates
+office_seq = load_moves(offices; actor_names = true, time_type = Date)
+office_chains = build_chains(office_seq)
+office_stats = compute_chain_statistics(office_chains)
+spells = residence_times(office_seq)
+\end{Code}
+\end{samepage}
+Agnew's departure produced one observed fill, Ford's entry as vice president. Nixon's departure produced two, Ford's succession and Rockefeller's entry. These chains have mean length 1.5. The first chain has a recorded duration of zero days because it contains only its December fill. The second runs for 132 days from Ford's succession to Rockefeller's entry. These durations measure time between the first and last \emph{fills}. Ford's completed spell as vice president measures a different interval, 246 days from taking that office to leaving it.
+
+Ending observation on August 9 leaves the first chain intact. The second then consists of Ford's succession alone and receives the label \code{:abolished}. Extending the same record to December reveals what happened to the remaining vacancy. The office continued to exist throughout, and Rockefeller filled it. This case provides an external check on the meaning of the software's termination label. It also shows why the mean chain length is conditional on both the boundary and the dates of the study.
+
+\subsection{Changing the boundary and the date of a fill}
+
+Now add the seat for Michigan's Fifth Congressional District (MI-5). The House records supply two pieces of information absent from the executive ledger. Ford resigned his House seat on December 6, 1973 to become vice president. Richard Vander Veen won the February 18, 1974 special election and took the oath on February 21 \citep{roster,houseoath}. To measure occupancy we use the oath date. Adding a post to the boundary requires changing an existing move as well as adding a new one. Ford's December record becomes MI-5 to VP, and Vander Veen enters MI-5 from outside. Ford's August move keeps the same endpoints.
+
+The consequences depend on when the observer stops (Table~\ref{tab:boundaries}). At the February 18 cutoff, both boundaries give one fill. In the executive ledger that fill closes the chain. In the broader ledger it leaves a House vacancy outstanding. By February 21 the broader ledger contains a second fill and the same Agnew-initiated chain now ends with an external entrant. Coding election as the fill event would move that conclusion three days earlier and shorten the observed House vacancy from 77 to 74 days. The legislature's distinction between election and admission matters even though the same person ultimately fills the seat.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lccrr}
+\toprule
+& \multicolumn{2}{c}{Executive only} & \multicolumn{2}{c}{Executive and MI-5}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Window ends & Chain lengths & Mean & Chain lengths & Mean\\
+\midrule
+Feb 18, 1974 & 1 & 1.0 & 1 & 1.0\\
+Feb 21, 1974 & 1 & 1.0 & 2 & 2.0\\
+Aug 9, 1974  & 1, 1 & 1.0 & 2, 1 & 1.5\\
+Dec 19, 1974 & 1, 2 & 1.5 & 2, 2 & 2.0\\
+\bottomrule
+\end{tabular}
+\caption{Reconstructed fills under two institutional boundaries. All windows begin with Agnew's departure. The first length refers to the opening left by Agnew, the second to the later opening left by Nixon.}
+\label{tab:boundaries}
+\end{table}
+
+\subsection{Whose clock is being measured?}
+
+The original exit, the first fill, and the final fill mark different starting or ending points. Because each seed post has one exit in this ledger, we can recover that exit with \code{only} and use it to start a vacancy clock. Each retained move ends one wait and, for an internal move, starts the next. The following code recovers the open intervals in the Agnew chain using the expanded register.
+\begin{Code}
+seq3 = load_moves(three_offices; actor_names = true, time_type = Date)
+agnew = only(c for c in build_chains(seq3) if origin(c) == "VP")
+opened = only(m.time for m in seq3 if is_exit(m) && m.from == "VP")
+waits = diff([opened; [m.time for m in moves(agnew)]])
+\end{Code}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=0.024cm,y=0.88cm,font=\small]
+\def\rowP{2}
+\def\rowVP{1}
+\expandafter\def\csname rowMI-5\endcsname{0}
+\pgfcalendardatetojulian{1973-10-10}{\epoch}
+\foreach \level/\labeltext in {2/Presidency,1/Vice presidency,0/House (MI-5)} {
+  \draw[black!20] (0,\level) -- (435,\level);
+  \node[anchor=east] at (0,\level) {\labeltext\enspace};
+}
+\csvreader{office-intervals.csv}{post=\office,opened=\opens,filled=\fills,wait_days=\elapsed}{
+  \pgfcalendardatetojulian{\opens}{\jdopen}
+  \pgfcalendardatetojulian{\fills}{\jdfill}
+  \edef\startday{\number\numexpr\jdopen-\epoch\relax}
+  \edef\endday{\number\numexpr\jdfill-\epoch\relax}
+  \edef\ypos{\csname row\office\endcsname}
+  \draw[black,line width=1.1pt] (\startday,\ypos) -- (\endday,\ypos)
+    node[midway,above=2pt] {\elapsed\ days};
+  \draw[fill=white,line width=0.7pt] (\startday,\ypos) circle[radius=2.7pt];
+  \fill (\endday,\ypos) circle[radius=1.6pt];
+}
+\foreach \when/\textdate in {1973-10-10/10 Oct,1973-12-06/6 Dec,1974-02-21/21 Feb,1974-08-09/9 Aug,1974-12-19/19 Dec} {
+  \pgfcalendardatetojulian{\when}{\jdtick}
+  \edef\tickday{\number\numexpr\jdtick-\epoch\relax}
+  \draw (\tickday,-0.36) -- (\tickday,-0.45);
+  \node[below] at (\tickday,-0.45) {\textdate};
+}
+\node[below] at (28,-0.89) {1973};
+\node[below] at (300,-0.89) {1974};
+\end{tikzpicture}
+\caption{Observed vacancies by post in the expanded register. An open circle marks an opening and a filled circle marks its fill. The concentric marks on August 9 record succession within one calendar day. The dark segments measure how long each post remained vacant.}
+\label{fig:officewaits}
+\end{figure}
+
+Figure~\ref{fig:officewaits} locates the wait in the institution. Agnew's chain left the vice presidency vacant for 57 days and then the House seat vacant for 77. Over that episode the vacancy traveled for 134 days, whereas \code{compute_chain_statistics} reports the 77 days between the two fills. In the Nixon chain the initial handover took zero calendar days, so its 132-day elapsed time equals its first-to-last-fill duration. Ford's own 246-day term connects the first fill of the Agnew chain to the first fill of the Nixon chain. Each measure answers a different question about institutional vacancy, propagation after the first fill, or an incumbent's tenure.
+
+\section{How far does a managerial change travel?}
+
+A baseball club can replace its manager by hiring someone who held the same post at another club. That appointment connects turnover at two clubs. A bench coach promoted from within the same organization enters the set of managers from outside. This distinction makes it possible to study a bounded labor market using a post that has the same meaning across employers.
+
+\subsection{Building comparable closing and opening rosters}
+
+We take all 1,028 American League (AL) and National League (NL) managerial stints in the Lahman database for the 1998--2025 seasons \citep{lahman}. The team table supplies a persistent franchise identifier, so a change of city or team name does not create a new post. Sorting by the recorded within-season stint order gives a closing manager and an opening manager for each franchise-season. The 30 franchises contribute 840 franchise-seasons. Comparing each closing roster with the next opening roster yields 810 post comparisons across 27 off-seasons. The baseline uses every recorded stint, including a one-game assignment.
+
+For each off-season we join the two rosters by manager. A person present at the same post contributes a stayer to the denominator. A person found only on the closing roster contributes an exit, someone found at a different franchise contributes a transfer, and a person found only on the opening roster contributes an entry. Each franchise supplies one post and each manager holds at most one post on either roster. We reconstruct each pair of rosters separately. Pooling first would allow an opening in one winter to claim a fill in a different winter.
+
+The observations establish assignments at two endpoints. To encode their difference we assign ordinal phases to exits, transfers, and entries. The script checks, within every off-season, that the set of transfer origins and the set of transfer destinations are disjoint. Thus no transfer relies on another transfer in the same phase to open its destination, and the order of records within a phase cannot change the path. A swap or a succession of two transfers through the same post would fail this check and require examining the component before choosing an order. The phase values support counting fills. Using them to measure contract durations or infer the sequence of negotiations would go beyond the records.
+
+The \code{ledger} for a winter has a \code{phase} column in place of a date. The keyword interface accepts it directly. The \code{league} attribute assigns each franchise to its incoming-season league, so that both ends of a transfer use a common classification even at the boundary when Houston changed leagues.
+\begin{Code}
+seq = load_moves(ledger; time_col = :phase, time_type = Int,
+                 actor_names = true)
+chains = build_chains(seq)
+flows = stratum_flows(chains, league)
+\end{Code}
+
+\subsection{Turnover, transfers, and short stints}
+
+In 593 of the 810 baseline comparisons the club retained its closing manager. The other 217 comparisons record changes of incumbent, distributed across 197 distinct replacement paths. Of those, 177 ended in a single fill from outside the closing roster. The other 20 involved a transfer and a further fill (Table~\ref{tab:baseball}). Thus $217/810$ measures turnover across posts, while $217/197$ measures fills per reconstructed path. Because all posts are occupied on both rosters, the final fill on each path is an entry. This is a property of the endpoint design and the observed absence of cycles.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lrrrrr}
+\toprule
+Stints used for endpoints & Changes & One fill & Two fills & Paths & Fills/path\\
+\midrule
+All recorded stints & 217 & 177 & 20 & 197 & 1.102\\
+At least ten games & 150 & 110 & 20 & 130 & 1.154\\
+\bottomrule
+\end{tabular}
+\caption{Replacement paths across 27 baseball off-seasons. Both specifications use the same 810 franchise-by-off-season comparisons. Removing short stints can change which person represents a franchise at either end of the comparison.}
+\label{tab:baseball}
+\end{table}
+
+A short stint may describe the person in charge for the final game accurately and still be a poor measure of whom the club typically employed. With the first and last stints of at least ten games, only 150 comparisons yield a change of incumbent. The transfer count stays at 20, but only 18 transfers occur in both specifications. In 2007 the Yankees record Joe Torre for 160 games and then Don Mattingly for two. The ten-game rule selects Torre as the closing manager and connects him to his opening stint with the Dodgers in 2008. The reduction in one-fill paths raises mean path length even as fewer posts qualify as changed.
+
+Figure~\ref{fig:baseball} shows when the endpoint choice matters. The largest difference comes after the 2008 season, when the number of changes falls from nine to two. At the 2023 boundary both definitions give eight. The distance between the series measures sensitivity to counting brief stints. Either definition can be appropriate, depending on whether the question concerns the final and opening games or a longer assignment.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.93\linewidth,height=5.1cm,
+  xmin=1997.6,xmax=2024.4,ymin=0,ymax=13,
+  xtick={1998,2002,2006,2010,2014,2018,2022,2024},
+  xticklabel style={/pgf/number format/1000 sep={}},
+  ytick={0,3,6,9,12},xlabel={Closing season},ylabel={Changes of incumbent},
+  axis lines=left,tick align=outside,ymajorgrids=true,grid style={black!12},
+  legend style={at={(0.5,1.04)},anchor=south,draw=none,font=\small},
+  legend columns=2,tick label style={font=\small}]
+\addplot[black,thick,mark=*,mark size=1.4pt]
+  table[x=closing_year,y=all_stints,col sep=comma]{baseball-turnover.csv};
+\addlegendentry{All recorded stints}
+\addplot[black!65,thick,dashed,mark=square*,mark size=1.4pt]
+  table[x=closing_year,y=ten_games,col sep=comma]{baseball-turnover.csv};
+\addlegendentry{Stints of at least ten games}
+\end{axis}
+\end{tikzpicture}
+\caption{Annual changes across the same 30 franchise manager posts. Each point compares the closing roster in the year shown with the next season's opening roster under the indicated rule.}
+\label{fig:baseball}
+\end{figure}
+
+To locate the transfers, we sum the long-form flow counts across off-seasons. Of ten transfers from AL posts, four ended at another AL club and six at an NL club. Of ten transfers from NL posts, one ended in the AL and nine within the NL. The other 197 fills came from outside the closing roster, 108 into AL posts and 89 into NL posts. These counts describe the leagues connected by the replacement paths. They omit the managers retained in their posts and the candidates who were considered for a job but did not take it.
+
+\subsection{Checking one path against appointment records}
+
+Across the 2023--2024 boundary, David Ross disappears from the Chicago Cubs post, Craig Counsell moves from Milwaukee to Chicago, and Pat Murphy appears at Milwaukee. The roster path therefore starts in Chicago and ends in Milwaukee. Contemporary reporting establishes why its temporal interpretation needs care. The Cubs contacted Counsell after his Milwaukee contract expired and dismissed Ross when they hired Counsell \citep{counsell}. Milwaukee subsequently announced Murphy's appointment on November 15, after eight seasons as its bench coach \citep{murphy}. The linked posts and identities agree across sources. Milwaukee's contract had already expired when Chicago approached Counsell. The endpoint path therefore cannot establish that Ross's dismissal created Milwaukee's opening. Murphy's promotion also explains how an organizational insider can contribute an external entry in a study of franchise managers.
+
+\section{Shell exchange observed as events and as occupancies}
+
+Introducing a shell to a group of hermit crabs supplies a vacancy with a known origin. Two observation designs let us ask different questions about the resulting reallocations. Watching the exchanges as they happen identifies successive fills. Recording which shell each marked animal occupies at two later times identifies the allocation at those times, even when some exchanges between them went unseen.
+
+\subsection{An observed sequence with no departing incumbent}
+
+In an account of a June 1986 observation on Long Island, \citet{chasefield} describes placing an empty shell in a tide pool. One crab took it. A second took the shell left by the first, and a third took the shell left by the second. The last shell had a large hole. To transcribe the observation we label the animals by order of acquisition and give each original shell its own identifier. Time encodes the reported order. No crab had to leave the system to supply the initial opening.
+\begin{Code}
+field = MoveSequence([
+    Move(actor=1, from="original-1", to="offered",    time=1),
+    Move(actor=2, from="original-2", to="original-1", time=2),
+    Move(actor=3, from="original-3", to="original-2", time=3),
+])
+chain = only(build_chains(field))
+\end{Code}
+All three moves are internal. The first is unclaimed by a predecessor, so its destination becomes \code{origin(chain)}. The last shell remains unmatched at the end of the account. The package returns a three-fill chain with termination \code{:abolished}. Here the shell itself was still present. The observation establishes the order of three acquisitions and the identity of the final vacant shell. Assigning an exact waiting time to each exchange would require more precise timing.
+
+\subsection{What two checkpoints identify}
+
+In an experiment on resource redistribution under different sound conditions, \citet{tidau} recorded marked crabs in groups of five, each with a set of six physical shells. Rank 1 denotes the largest, experimentally introduced shell, and rank 6 the smallest. We use the deposited individual occupancy table to ask where a vacancy was located at one hour and again at 24 hours, pooling sound conditions for this descriptive comparison \citep{tidaudata}. The original study also investigates treatment differences in shell acquisition and hierarchy. A treatment-effect analysis would need to retain group assignment and the experimental design.
+
+Each trial and rank together identify a physical shell. If a checkpoint contains five distinct valid ranks, taking the set difference with 1 through 6 locates the empty shell. The deposit has 435 animal records. Group C46 at one hour contains rank zero and leaves two possible ranks unassigned. We keep groups in which both checkpoints identify the vacancy and the same five animals. That leaves 39 groups and 195 paired animals. For 24 groups the same shell was empty at both times. The final vacant shell was smaller in ten groups and larger in five. Even the smallest shell could subsequently fill. Of twelve groups with rank 6 empty at one hour, three had rank 5 empty at 24 hours.
+
+An unchanged vacancy can conceal individual mobility. In group C19, rank 2 was empty at both checkpoints, but two marked crabs exchanged observed ranks 3 and 6. Their two endpoint records admit several intervening histories. Reporting a chain length, even one inferred from the minimal exchange consistent with the final allocation, would give an observed status to events the experiment did not record.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lrrrrrrr}
+\toprule
+& \multicolumn{6}{c}{Occupied rank at 24 hours} & \\
+\cmidrule(lr){2-7}
+Rank at one hour & 1 & 2 & 3 & 4 & 5 & 6 & Total\\
+\midrule
+1 & 29 & 3 & 3 & 2 & 1 & 1 & 39\\
+2 & 7 & 22 & 3 & 2 & 2 & 0 & 36\\
+3 & 2 & 5 & 21 & 2 & 4 & 2 & 36\\
+4 & 0 & 2 & 3 & 27 & 1 & 0 & 33\\
+5 & 1 & 4 & 4 & 1 & 12 & 2 & 24\\
+6 & 0 & 0 & 2 & 2 & 6 & 17 & 27\\
+\bottomrule
+\end{tabular}
+\caption{Paired shell occupancy for 195 marked crabs in 39 groups. Diagonal cells identify animals occupying the same physical shell at both checkpoints within their group. Temporary departures and returns are unobserved.}
+\label{tab:shells}
+\end{table}
+
+\subsection{A transition probability for changers}
+
+Table~\ref{tab:shells} gives the individual-level denominator. Of 27 animals starting at rank 6 at the one-hour checkpoint, six occupied rank 5 at 24 hours. Thus the endpoint fraction is $6/27$. Among the ten whose observed rank changed, the corresponding fraction is $6/10$. The other 17 are observed again at rank 6. Excluding them answers a question about destinations among changers. Including them answers a question about subsequent occupancy among all animals starting from that shell rank.
+
+To estimate destinations conditional on a change, the script builds one \code{Move} per observed change and records \code{movetype = :checkpoint_change}. The time on these records is the common re-observation time. A \code{PositionAttribute} maps trial-specific shell identifiers to ranks only at the aggregation step. The code below compares two orders for the tied records.
+\begin{Code}
+model = fit_markov(build_chains(MoveSequence(net)); by = ranks)
+reversed = fit_markov(build_chains(MoveSequence(reverse(net)));
+                      by = ranks)
+model.transition_counts == reversed.transition_counts
+\end{Code}
+For all 67 net changes, both fits recover exactly the off-diagonal counts in Table~\ref{tab:shells}. Their rank-6 rows give $6/10$ for rank 5. This use of \code{fit_markov} exploits its dependence on pooled endpoints. Intermediate chain memberships from either input order have no evidentiary value for this experiment. Similarly, interpreting the row errors as uncertainty across independent experiments would overlook the five animals sharing each set of six shells.
+
+\section{Discussion and computational details}
+
+A pooled mobility table can be checked by tabulating non-exit records. Verifying a chain requires evidence about which move filled each opening. Congressional records distinguish election from taking office. Club reports identify a contract expiry that the rosters omit. In shell experiments, knowing every final occupant still leaves room for an unobserved return to a previous shell. For a register with uncertain ordering or incomplete follow-up, rerunning the reconstruction with alternative orders and end dates reveals which results depend on those choices.
+
+Version 0.1.0 implements strict reconstruction, descriptive summaries, and the closed-form transition estimator. Covariate models of opportunity, chain length, and mobility and the package's plotting functions are reserved interfaces. The figures here use tabular output from the replication scripts. A study of hiring decisions would additionally need the candidates considered for each post. Estimating time to a fill would require tracking the openings that remained vacant at the end of observation.
+
+\subsection{Package installation and replication}
+\label{sec:installation}
+
+Version~0.1.0 was submitted to \proglang{Julia}'s General registry under the name \code{VacancyChains}. As of December~14, 2026, it had passed the registry's automated checks and was awaiting the end of the new-package review period (\href{https://github.com/JuliaRegistries/General/pull/180398}{General registration request \#180398}). Once the entry reaches the local registry, run \code{using Pkg} followed by \code{Pkg.add(name="VacancyChains", version="0.1.0")} at the Julia prompt.
+
+The following commands install and load the same version directly from the source commit submitted to General.
+\begin{Code}
+using Pkg
+repo = "https://github.com/simoneSantoni/VacancyChains.jl.git"
+Pkg.add(url=repo, rev="47cd7fc216677370eb8a92ee29c66bfeeb54bf9f")
+using VacancyChains
+\end{Code}
+
+To reproduce the article, the supplement supplies the package source, historical transcriptions, empirical data with provenance and licenses, and reference output. Its Julia project loads the accompanying source and its manifest fixes the dependency versions used for the analysis. Run the following shell commands from the top-level directory of the extracted archive to regenerate the numerical results and both figures' data. The reference run used \proglang{Julia} 1.13.3 on Linux.
+\begin{Code}
+julia --project=joss -e 'using Pkg; Pkg.instantiate()'
+julia --project=joss joss/replication.jl
+\end{Code}
+
+\bibliography{references}
+\end{document}

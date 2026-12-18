@@ -16,7 +16,19 @@ seq = MoveSequence([
 chains = build_chains(seq)
 length(chains)             # 1
 length(chains[1])          # 2
-chains[1].termination      # :external_hire
+termination(chains[1])     # :external_hire
+```
+
+Iterate over a `ChainSet` to inspect individual chains with the accessors
+[`origin`](@ref), [`termination`](@ref), and [`moves`](@ref):
+
+```julia
+for chain in chains
+    println("Origin: ", origin(chain))
+    println("Length: ", length(chain))
+    println("Termination: ", termination(chain))
+    println("Moves: ", moves(chain))
+end
 ```
 
 Chains terminate in one of the kinds listed in `TERMINATION_KINDS`:

@@ -1,15 +1,15 @@
 # Estimation API
 
-VacancyChains.jl provides one implemented estimator and three reserved
-names. The implemented estimator,
-[`fit_markov`](@ref VacancyChains.fit_markov), is a closed-form
-maximum-likelihood fit of a first-order Markov mobility model on
-position (or stratum) transitions. The reserved names —
-[`fit_chain_length`](@ref VacancyChains.fit_chain_length),
-[`fit_opportunity`](@ref VacancyChains.fit_opportunity),
-[`fit_mobility`](@ref VacancyChains.fit_mobility) — currently raise
-`not implemented`; they are documented here so callers can plan against
-a stable public API.
+VacancyChains.jl provides four estimators:
+
+| Function | Question | Unit of `X` |
+|----------|----------|-------------|
+| [`fit_markov`](@ref) | Where do moves go, given where they start? | none |
+| [`fit_opportunity`](@ref) | Where do vacancies open, and who fills them? | positions per period and stratum |
+| [`fit_chain_length`](@ref) | Which chains run longer? | one row per chain |
+| [`fit_mobility`](@ref) | How do covariates shift destinations? | one row per move |
+
+All of them support `coef`, `stderror`, and `coeftable`.
 
 ## `fit_markov`: first-order Markov mobility
 
@@ -78,7 +78,7 @@ estimate:
 Both interpretations are first-order: history beyond the immediate
 predecessor is ignored. [Stewman (1986)](../references.md) is the
 standard reference for higher-order and demographically-stratified
-extensions; those motivate the planned estimators below.
+extensions; those motivate the estimators below.
 
 ### Treating entries and exits
 
@@ -97,9 +97,10 @@ fit_markov
 
 ## `MarkovResult` and accessors
 
-`MarkovResult` follows the conventions of
-[`StatsAPI`](https://github.com/JuliaStats/StatsAPI.jl): the
-`coef` / `stderror` / `coeftable` triple gives consistent access to
+`MarkovResult` implements methods of the
+[`StatsAPI`](https://github.com/JuliaStats/StatsAPI.jl) functions
+`coef`, `stderror`, and `coeftable`. VacancyChains re-exports them, so
+they work with or without loading StatsBase alongside it. The triple gives consistent access to
 the estimate regardless of which estimator produced it. `coeftable`
 returns a long-form `DataFrame` (one row per origin–destination cell)
 suitable for joining against position-level covariates or for direct
@@ -107,64 +108,96 @@ plotting.
 
 ```@docs
 MarkovResult
-coef
-stderror
-coeftable
+coef(::MarkovResult)
+stderror(::MarkovResult)
+coeftable(::MarkovResult)
 ```
 
-## Reserved estimators (not yet implemented)
+## `fit_opportunity`: demand and supply of vacancies
 
-These names are exported so that downstream code can bind against them
-today; they currently raise `ErrorException` with a message stating
-"not implemented". The intended specifications are below.
+An adaptation of the opportunity model of
+[Konda & Stewman (1980)](../references.md) to reconstructed chains. It
+separates two things that a mobility table mixes together:
 
-### `fit_chain_length`
+- *Demand.* Chains start in stratum ``s`` at rate ``\delta_s`` per position
+  per period. With ``O_s`` openings and ``X_{ps}`` positions in period
+  ``p``, ``\widehat{\delta}_s = O_s / \sum_p X_{ps}``.
+- *Supply.* A vacancy in ``s`` is filled from ``t`` with probability
+  ``q_{st}``, by an external hire, or not at all. This extends the paper's
+  probability of filling a vacancy internally (its equation 10) to any
+  number of source strata.
 
-A regression of chain length on chain-level covariates. The default
-family will be Negative Binomial because empirical chain-length
-distributions are typically over-dispersed
-([Chase 1991](../references.md), figure 1). Continuous-time
-alternatives in the spirit of
-[Tuma (1976)](../references.md) — modelling time-to-termination
-hazards rather than counts — are a natural follow-up.
+Filling a vacancy from inside opens another one, so expected vacancies in
+period ``p`` solve the chain reaction of the paper's equation 13,
 
-```@docs
-fit_chain_length
+```math
+v_p = \delta \circ X_p + Q^\top v_p
+\quad\Longrightarrow\quad
+v_p = (I - Q^\top)^{-1} (\delta \circ X_p).
 ```
 
-### `fit_opportunity`
+A change in mobility can then be traced to changes in openings
+(``\delta``, ``X``) or in how vacancies are filled (``Q``).
 
-A joint estimator for the opportunity / labor-demand model of
-[Konda & Stewman (1980)](../references.md). The model decomposes the
-observed transition rates into
-
-- a *demand* component — the rate at which positions of each type
-  open, treated as an exogenous input; and
-- a *supply* component — a Markov fill process operating on the
-  resulting vacancies.
-
-The estimator returns separate parameters for the two components,
-which is what lets it diagnose mobility shifts driven by changes in
-opportunity structure (e.g. organisational growth or contraction)
-versus changes in mobility behaviour conditional on opportunity.
+The paper also models selection by seniority, exits that depend on
+promotion, and growth as a separate source of openings. Those need
+personnel records that chains do not contain, and are not included.
+Openings that were never filled leave no chain, so ``\delta`` counts only
+openings that set off at least one move.
 
 ```@docs
 fit_opportunity
+OpportunityResult
+coef(::OpportunityResult)
+stderror(::OpportunityResult)
+coeftable(::OpportunityResult)
 ```
 
-### `fit_mobility`
+## `fit_chain_length`: chain-length regression
 
-A stratum-conditional mobility model in which destination probabilities
-depend on covariates `X`, defaulting to a multinomial logit
-specification. This generalises [`fit_markov`](@ref) by letting the
-transition probabilities depend on attributes of the moving actor or
-the originating vacancy (cohort, tenure, grade-of-entry — the standard
-covariates in [Stewman 1986](../references.md), §III–IV). It also
-provides the natural fitting target for stratum definitions encoded as
-a [`PositionAttribute`](@ref VacancyChains.PositionAttribute).
+Every reconstructed chain has at least one move, so the regression is for
+the extra moves:
+
+```math
+\ell_c - 1 \sim \mathrm{NegBin}(\mu_c, \theta), \qquad
+\log \mu_c = x_c^\top \beta, \qquad
+\mathrm{Var}(\ell_c) = \mu_c + \mu_c^2 / \theta.
+```
+
+The Negative Binomial is the default because chain lengths are typically
+overdispersed. If a vacancy ends with the same probability at every step,
+``\ell_c - 1`` is geometric, which is the case ``\theta = 1``.
+`family=:poisson` drops the overdispersion.
+
+```@docs
+fit_chain_length
+ChainLengthResult
+coef(::ChainLengthResult)
+stderror(::ChainLengthResult)
+coeftable(::ChainLengthResult)
+```
+
+## `fit_mobility`: destinations with covariates
+
+A multinomial logit that generalises [`fit_markov`](@ref) by letting
+covariates of the move (cohort, tenure, grade of entry) shift the
+destination probabilities:
+
+```math
+p_{st}(x) = \frac{\exp(\alpha_{st} + x^\top \beta_t)}
+                 {\sum_{u \in D_s} \exp(\alpha_{su} + x^\top \beta_u)},
+```
+
+where ``D_s`` is the set of destinations observed from ``s``. With no
+covariates this is the Markov model, so the two can be compared with a
+likelihood-ratio test.
 
 ```@docs
 fit_mobility
+MobilityResult
+coef(::MobilityResult)
+stderror(::MobilityResult)
+coeftable(::MobilityResult)
 ```
 
 ## References

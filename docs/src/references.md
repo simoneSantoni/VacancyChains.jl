@@ -51,15 +51,14 @@ modelling. Citations on the API pages refer to entries in this list.
   *Administrative Science Quarterly*, 31(2), 212–247. Comprehensive
   treatment of how demographic accounting (cohort, grade-of-entry,
   time-in-rank) interacts with vacancy-chain dynamics inside firms.
-  Source for the "stratified" estimators planned in
+  Background for the covariate model in
   [`fit_mobility`](@ref VacancyChains.fit_mobility).
 
 - **Konda, S. L., & Stewman, S.** (1980). An opportunity labor demand
   model and Markovian labor supply models: Comparative tests in an
   organizational context. *American Sociological Review*, 45(2),
-  276–301. Source for the planned
-  [`fit_opportunity`](@ref VacancyChains.fit_opportunity)
-  estimator: vacancy chains, in this view, are driven by an exogenous
+  276–301. Source for
+  [`fit_opportunity`](@ref VacancyChains.fit_opportunity): vacancy chains, in this view, are driven by an exogenous
   demand process that opens positions and a Markov supply process that
   fills them.
 
@@ -74,9 +73,7 @@ modelling. Citations on the API pages refer to entries in this list.
   A nonstationary multivariate stochastic model.
   *American Sociological Review*, 41(2), 338–360. Continuous-time
   alternative to the discrete-time Markov view; relevant background for
-  the planned
-  [`fit_chain_length`](@ref VacancyChains.fit_chain_length)
-  hazard-style estimators.
+  [`fit_chain_length`](@ref VacancyChains.fit_chain_length).
 
 ## Tournament mobility and career structure
 
@@ -118,7 +115,7 @@ modelling. Citations on the API pages refer to entries in this list.
   *American Journal of Sociology*, 126(3), 577–631. Reframes mobility
   data as a directed weighted network of positions; informs the design
   of [`mobility_table`](@ref VacancyChains.mobility_table) and the
-  planned Sankey layout in
+  Sankey layout in
   [`plot_mobility`](@ref VacancyChains.plot_mobility).
 
 ## Sibling software

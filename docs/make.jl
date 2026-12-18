@@ -1,3 +1,5 @@
+ENV["GKSwstype"] = "100"  # render plots without a display
+
 using Documenter
 using VacancyChains
 
@@ -22,6 +24,7 @@ makedocs(
             "Chain Reconstruction" => "guide/chains.md",
             "Exploratory Analysis" => "guide/eda.md",
             "Estimation" => "guide/estimation.md",
+            "Visualization" => "guide/visualization.md",
         ],
         "API Reference" => [
             "Types" => "api/types.md",

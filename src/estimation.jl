@@ -1,11 +1,9 @@
 """
 Estimation routines for vacancy chains.
 
-This file contains the first-cut, closed-form Markov mobility estimator.
-More elaborate models (opportunity / labor-demand, chain-length
-regressions, multinomial mobility) are exposed by name in
-[`VacancyChains`](@ref) but raise `not implemented` until added in a later
-revision.
+This file contains the closed-form Markov mobility estimator and the
+opportunity (vacancy demand / fill) model. The iterative regression
+estimators are in `regression.jl`.
 """
 
 """
@@ -146,31 +144,180 @@ function fit_markov(cs::ChainSet; by::Union{PositionAttribute, Nothing}=nothing)
 end
 
 """
-    fit_chain_length(cs::ChainSet, X::AbstractMatrix; family::Symbol=:nbinom)
+    OpportunityResult
 
-Fit a regression model of chain length on chain-level covariates `X`.
-Not yet implemented.
+Result of [`fit_opportunity`](@ref). `K` is the number of strata.
+
+# Fields
+- `strata::Vector{String}`: Stratum labels, in row/column order.
+- `demand_rates::Vector{Float64}`: Openings per position per period in each
+  stratum (the demand component). `NaN` for a stratum with no positions in `X`.
+- `demand_std_errors::Vector{Float64}`: Poisson standard errors of the rates.
+- `openings::Vector{Int}`: Number of chains starting in each stratum.
+- `fill_probabilities::Matrix{Float64}`: `K × (K + 2)` matrix (the supply
+  component). Entry `(s, t)` is the probability that a vacancy in `s` is
+  filled from `t`; the last two columns are the probabilities that it is
+  filled by an external hire and that it is never filled.
+- `fill_std_errors::Matrix{Float64}`: Multinomial-row standard errors.
+- `fill_counts::Matrix{Int}`: Counts behind `fill_probabilities`.
+- `multipliers::Vector{Float64}`: Expected number of moves set off by one
+  opening in each stratum.
+- `expected_vacancies::Matrix{Float64}`: Periods × strata matrix of expected
+  vacancies, including those created further down the chains.
+- `n_chains::Int`, `n_moves::Int`: Size of the data.
+- `log_likelihood::Float64`: Poisson (demand) plus multinomial (supply)
+  log-likelihood, omitting terms that do not involve the parameters.
+- `converged::Bool`: Always `true`; the estimator is closed-form.
 """
-function fit_chain_length(::ChainSet, ::AbstractMatrix; family::Symbol=:nbinom)
-    throw(ErrorException("fit_chain_length is not implemented yet"))
+struct OpportunityResult
+    strata::Vector{String}
+    demand_rates::Vector{Float64}
+    demand_std_errors::Vector{Float64}
+    openings::Vector{Int}
+    fill_probabilities::Matrix{Float64}
+    fill_std_errors::Matrix{Float64}
+    fill_counts::Matrix{Int}
+    multipliers::Vector{Float64}
+    expected_vacancies::Matrix{Float64}
+    n_chains::Int
+    n_moves::Int
+    log_likelihood::Float64
+    converged::Bool
+end
+
+function Base.show(io::IO, r::OpportunityResult)
+    println(io, "OpportunityResult")
+    println(io, "  n_chains   : ", r.n_chains)
+    println(io, "  n_moves    : ", r.n_moves)
+    println(io, "  loglik     : ", @sprintf("%.4f", r.log_likelihood))
+    print(io, "  stratum: openings per position-period, moves per opening")
+    for (i, s) in enumerate(r.strata)
+        print(io, "\n    ", s, ": ", @sprintf("%.4f, %.4f", r.demand_rates[i], r.multipliers[i]))
+    end
 end
 
 """
-    fit_opportunity(cs::ChainSet, X::AbstractMatrix)
+    fit_opportunity(cs::ChainSet, X::AbstractMatrix;
+                    by=nothing, strata=nothing) -> OpportunityResult
 
-Fit an opportunity / labor-demand model in the spirit of
-Konda & Stewman (1980). Not yet implemented.
+Fit an opportunity / labor-demand model in the spirit of Konda & Stewman
+(1980), adapted to reconstructed chains.
+
+`X[p, s]` is the number of positions in stratum `s` in period `p`, with
+periods covering the window in which the chains were observed. Columns
+follow `strata`, which defaults to the sorted stratum labels that appear in
+`cs` (excluding `"<external>"`). `by` projects positions onto strata, as in
+[`fit_markov`](@ref).
+
+The model has two separately estimated parts:
+
+- *Demand*: chains start in stratum `s` at rate `δ_s` per position per
+  period, estimated by openings divided by `sum(X[:, s])`. An opening is the
+  `origin` of a chain, whether it came from an exit or a new position.
+- *Supply*: a vacancy in `s` is filled from `t` with probability `q_st`, is
+  filled by an external hire, or is never filled. These are row-normalised
+  counts over vacancies.
+
+Expected vacancies in period `p` solve `v = δ .* X[p, :] + Qᵀ v`, the
+multi-stratum form of the paper's chain reaction of vacancies (eq. 13).
+
+The paper's seniority-based selection rules, promotion-conditional exits and
+separate growth term are not modelled: they need personnel records that a
+`ChainSet` does not hold. Openings that were never filled produce no chain in
+[`build_chains`](@ref), so they are missing from the demand rates.
 """
-function fit_opportunity(::ChainSet, ::AbstractMatrix)
-    throw(ErrorException("fit_opportunity is not implemented yet"))
+function fit_opportunity(cs::ChainSet, X::AbstractMatrix;
+                         by::Union{PositionAttribute, Nothing}=nothing,
+                         strata::Union{AbstractVector{<:AbstractString}, Nothing}=nothing)
+    n_chains(cs) == 0 && throw(ArgumentError("cannot fit a model to an empty ChainSet"))
+    all(x -> isfinite(x) && x >= 0, X) ||
+        throw(ArgumentError("X must hold finite, non-negative position counts"))
+    seen = sort!(unique(_label(p, by) for p in cs.positions))
+    labels = strata === nothing ? seen : String.(strata)
+    allunique(labels) || throw(ArgumentError("strata must be unique"))
+    issubset(seen, labels) ||
+        throw(ArgumentError("strata is missing labels found in the chains: $(setdiff(seen, labels))"))
+    K = length(labels)
+    size(X, 2) == K ||
+        throw(DimensionMismatch("X has $(size(X, 2)) columns but there are $K strata: $labels"))
+
+    idx = Dict(s => i for (i, s) in enumerate(labels))
+    openings = zeros(Int, K)
+    C = zeros(Int, K, K + 2)
+    for c in cs
+        openings[idx[_label(first(c.moves).to, by)]] += 1
+        for m in c.moves
+            C[idx[_label(m.to, by)], is_entry(m) ? K + 1 : idx[_label(m.from, by)]] += 1
+        end
+        last_move = last(c.moves)
+        is_entry(last_move) || (C[idx[_label(last_move.from, by)], K + 2] += 1)
+    end
+
+    exposure = Float64.(vec(sum(X, dims=1)))
+    for i in 1:K
+        openings[i] > 0 && exposure[i] == 0 &&
+            throw(ArgumentError("stratum \"$(labels[i])\" has openings but no positions in X"))
+    end
+    rates = openings ./ exposure
+    rate_se = sqrt.(openings) ./ exposure
+
+    P = zeros(K, K + 2)
+    SE = zeros(K, K + 2)
+    loglik = 0.0
+    for i in 1:K
+        openings[i] > 0 && (loglik += openings[i] * (log(rates[i]) - 1))
+        total = sum(@view C[i, :])
+        total == 0 && continue
+        for j in 1:(K + 2)
+            p = C[i, j] / total
+            P[i, j] = p
+            SE[i, j] = sqrt(p * (1 - p) / total)
+            C[i, j] > 0 && (loglik += C[i, j] * log(p))
+        end
+    end
+
+    # Every observed chain ends, so every visited stratum leads to an
+    # absorbing state and I - Q is invertible.
+    A = I - P[:, 1:K]
+    filled = [sum(@view P[i, 1:(K + 1)]) for i in 1:K]
+    multipliers = A \ filled
+    demand = X .* transpose([isnan(r) ? 0.0 : r for r in rates])
+    expected = Matrix(transpose(transpose(A) \ Matrix(transpose(demand))))
+
+    return OpportunityResult(labels, rates, rate_se, openings, P, SE, C, multipliers,
+                             expected, n_chains(cs), n_moves(cs), loglik, true)
 end
 
 """
-    fit_mobility(cs::ChainSet, X::AbstractMatrix; model::Symbol=:multinomial)
+    coeftable(r::OpportunityResult) -> DataFrame
 
-Fit a stratum-conditional mobility model with covariates `X`. Not yet
-implemented.
+One row per parameter: `component` (`:demand` or `:supply`), `stratum` (where
+the vacancy is), `source` (who fills it: a stratum, `"<external>"`, or
+`"<unfilled>"`; `missing` for demand rates), `estimate`, `std_error`, `count`.
 """
-function fit_mobility(::ChainSet, ::AbstractMatrix; model::Symbol=:multinomial)
-    throw(ErrorException("fit_mobility is not implemented yet"))
+function coeftable(r::OpportunityResult)
+    sources = [r.strata; "<external>"; "<unfilled>"]
+    df = DataFrame(component=Symbol[], stratum=String[], source=Union{String, Missing}[],
+                   estimate=Float64[], std_error=Float64[], count=Int[])
+    for (i, s) in enumerate(r.strata)
+        push!(df, (:demand, s, missing, r.demand_rates[i], r.demand_std_errors[i], r.openings[i]))
+    end
+    for (i, s) in enumerate(r.strata), (j, t) in enumerate(sources)
+        push!(df, (:supply, s, t, r.fill_probabilities[i, j], r.fill_std_errors[i, j], r.fill_counts[i, j]))
+    end
+    return df
 end
+
+"""
+    coef(r::OpportunityResult) -> Vector{Float64}
+
+Demand rates followed by fill probabilities, in the row order of `coeftable(r)`.
+"""
+coef(r::OpportunityResult) = coeftable(r).estimate
+
+"""
+    stderror(r::OpportunityResult) -> Vector{Float64}
+
+Standard errors, in the row order of `coeftable(r)`.
+"""
+stderror(r::OpportunityResult) = coeftable(r).std_error

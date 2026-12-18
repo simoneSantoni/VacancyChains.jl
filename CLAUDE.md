@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What the package is
 
-VacancyChains.jl models **vacancy chains** — temporally ordered sequences of moves where one entity vacating a position triggers another to fill it (job-ladder mobility, hermit-crab shells). The package is scaffolded but partial: chain reconstruction, EDA, and a closed-form Markov estimator are implemented; the other `fit_*` functions and all `plot_*` functions are exported stubs that raise `ErrorException("... is not implemented yet")` so the public API in [README.md](README.md) is stable from v0.1.0 onward.
+VacancyChains.jl models **vacancy chains** — temporally ordered sequences of moves where one entity vacating a position triggers another to fill it (job-ladder mobility, hermit-crab shells). The public API is documented under [docs/src/api/](docs/src/api/).
 
 ## Development commands
 
@@ -23,7 +23,7 @@ The test suite is a single [test/runtests.jl](test/runtests.jl) with named `@tes
 
 ## Architecture
 
-The module entry point [src/VacancyChains.jl](src/VacancyChains.jl) re-exports a small surface and `include`s files in order: `types.jl`, `moves.jl`, `chain.jl`, `eda.jl`, `estimation.jl`, `visualization.jl`. This ordering matters — later files use types and helpers from earlier ones.
+The module entry point [src/VacancyChains.jl](src/VacancyChains.jl) re-exports a small surface and `include`s files in order: `types.jl`, `moves.jl`, `chain.jl`, `eda.jl`, `estimation.jl`, `regression.jl`, `visualization.jl`. This ordering matters — later files use types and helpers from earlier ones.
 
 ### Core types ([src/types.jl](src/types.jl))
 
@@ -65,11 +65,14 @@ Only `rule=:strict` is implemented. Other rule symbols `throw(ArgumentError(...)
 
 - **`fit_markov(cs; by=nothing)`** — closed-form, row-normalised MLE of a first-order Markov transition matrix over strata. With `by=nothing`, transitions are between raw position labels; with a `PositionAttribute`, positions are projected through it. Standard errors use the multinomial-row formula `√(p̂(1-p̂)/n_s)`. Each chain is treated as an independent realisation. `converged` is always `true` and is kept only for parity with future iterative estimators.
 - **`MarkovResult`** — exposes `coef`, `stderror`, `coeftable` (long-form `DataFrame` with columns `from_stratum`, `to_stratum`, `probability`, `std_error`, `count`).
-- **`fit_chain_length`, `fit_opportunity`, `fit_mobility`** — exported but raise `ErrorException` until implemented. Reserve their existing signatures.
+- **`fit_opportunity(cs, X; by, strata)`** — closed-form demand/supply model adapted from Konda & Stewman (1980). `X` is periods × strata position counts. Rows of the fill matrix are *vacancy* strata, i.e. the reverse direction from `fit_markov`.
+- **`fit_chain_length(cs, X; family, names)`** ([src/regression.jl](src/regression.jl)) — Negative Binomial or Poisson regression of `length - 1`. `X` has one row per chain and needs an explicit intercept.
+- **`fit_mobility(cs, X; model, by, reference, names)`** ([src/regression.jl](src/regression.jl)) — multinomial logit with per-origin intercepts, over destinations observed from each origin. `X` has one row per move and no intercept. With zero columns it must reproduce `fit_markov`; a test pins this.
+- The two regressions share `_maximize`, which rejects unidentified designs and flags separation (NaN standard errors, `converged = false`).
 
 ### Visualization ([src/visualization.jl](src/visualization.jl))
 
-All `plot_*` functions are exported stubs that raise. The module-level docstring explains the intent: implement them as Plots.jl recipes (or CairoMakie equivalents) consuming the `DataFrame` shapes that EDA functions already produce. The names and arities are the public API — don't rename them when implementing.
+`plot_*` functions validate input and prepare plain data, then call `_render(Val(name), ...)`. The `_render` methods live in the package extension [ext/VacancyChainsPlotsExt.jl](ext/VacancyChainsPlotsExt.jl), loaded with Plots.jl (a weak dependency); without Plots the fallback raises an `ErrorException` saying to load it. Keep computation in `src/` and drawing in `ext/`.
 
 ### Documentation site ([docs/](docs/))
 
@@ -93,4 +96,3 @@ Numbered subdirectories each holding one PDF of a foundational paper (White 1970
 - **Entry/exit semantics are load-bearing.** Code that reads or writes `Move` should branch on `is_entry`/`is_exit`/`is_internal` rather than re-checking `from === nothing` ad hoc — it's clearer and consistent with the docstrings.
 - **Termination kinds are a closed set** (`TERMINATION_KINDS`). Adding one means updating `Chain`'s constructor check and `termination_summary`.
 - **`exampleOfProjects/` and `pubs/` are deliberately untracked** by the maintainer; do not `git add` them. The git status also shows several deleted `bck/brainstorming/*`, `bck/synthesis/*`, and `claude4.6.md` paths — those are intentional removals, not work to restore.
-- **Stub `fit_*` and `plot_*` are intentional.** Implement by replacing the body; do not change the exported name or arity.
